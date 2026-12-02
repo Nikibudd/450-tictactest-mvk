@@ -13,6 +13,7 @@ das Frontend ist eine statische Seite in einem S3-Bucket.
 - [webkonsole.md](docs/webkonsole.md): Web-Konsole, Sicherheit, Versionsabfrage, Frontend
 - [deployment.md](docs/deployment.md): Infrastruktur, Deployment, Secrets, Reflexion
 - [RELEASE.md](docs/RELEASE.md): Release-Prozess
+- [environments.md](docs/environments.md): Umgebungskonzept dev, staging, prod
 - [TEST_CONCEPT.md](docs/TEST_CONCEPT.md), [TESTS.md](docs/TESTS.md), [COVERAGE.md](docs/COVERAGE.md): Tests (Modul 450)
 
 ## Struktur
