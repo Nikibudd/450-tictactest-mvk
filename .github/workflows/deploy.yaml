@@ -1,46 +1,99 @@
-# Deployt die Artefakte eines bestehenden Releases nach production. Baut nichts und ändert keine Infrastruktur.
-# - aufgerufen von release.yaml: nur die Teile, die sich seit dem vorherigen Release geändert haben
-# - von Hand (Actions → deploy → Run workflow): eine beliebige veröffentlichte Version, z. B. für ein Rollback
+# Deployt die Artefakte eines bestehenden GitHub-Releases in eine Umgebung. Baut nichts, ändert keine Infrastruktur.
+# - von release.yaml: jeder Release automatisch nach staging
+# - von Hand (Actions → deploy → Run workflow): Promotion nach prod, Rollback, gezielt eine Version nach staging
+# Pro Umgebung wird nur deployt, was sich gegenüber der dort laufenden Version geändert hat.
+# Gates und Freigabe für prod: docs/TEST_CONCEPT.md (Abschnitt Quality Gates), Ablauf: docs/deployment.md
 on:
   workflow_call:
     inputs:
+      environment:
+        type: string
+        required: true
       tag:
         type: string
         required: true
-      backend:
+      parts:
+        type: string
+        default: auto
+      rollback:
         type: boolean
-        default: true
-      frontend:
-        type: boolean
-        default: true
+        default: false
   workflow_dispatch:
     inputs:
+      environment:
+        description: Umgebung (staging zuerst, damit nie aus Versehen prod vorausgewählt ist)
+        type: choice
+        options: [staging, prod]
+        required: true
       tag:
-        description: Release-Tag, z. B. v1.2.0
+        description: Release-Tag, z. B. v1.6.0
         type: string
         required: true
-      backend:
-        description: Backend (Jar) deployen
+      parts:
+        description: "auto: nur, was sich gegenüber der laufenden Version geändert hat"
+        type: choice
+        options: [auto, both, backend, frontend]
+        default: auto
+      rollback:
+        description: "Rollback: auf eine ältere, freigegebene Version zurück (nur prod)"
         type: boolean
-        default: true
-      frontend:
-        description: Frontend deployen
-        type: boolean
-        default: true
+        default: false
 
 jobs:
-  deploy:
+  gates:
+    name: Gates ${{ inputs.environment }}
     runs-on: ubuntu-24.04
-    # Secrets und Variablen liegen im Environment; nur main und Tags v* dürfen es verwenden
-    environment:
-      name: production
-      url: ${{ vars.FRONTEND_URL }}
-    # nie zwei Deployments gleichzeitig; ein weiteres wartet, statt das laufende abzubrechen
-    concurrency:
-      group: deploy-production
-      cancel-in-progress: false
     permissions:
       contents: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      TAG: ${{ inputs.tag }}
+      TARGET: ${{ inputs.environment }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: "G3: Release exists"
+        run: |
+          gh release view "$TAG" -R "$REPO" > /dev/null || { echo "::error::Release $TAG gibt es nicht"; exit 1; }
+
+      - name: "G4/G5: staging checks passed and release accepted (prod only)"
+        if: inputs.environment == 'prod'
+        run: |
+          STAGING=$(scripts/release-status.sh "$TAG" staging)
+          ACCEPTANCE=$(scripts/release-status.sh "$TAG" Abnahme)
+          {
+            echo "### Gates für prod: $TAG"
+            echo "| Gate | Stand im Release |"
+            echo "|---|---|"
+            echo "| G4 staging: Smoke-Tests und Umgebungsprüfungen | ${STAGING:-keine} |"
+            echo "| G5 Abnahme auf staging (Testprotokoll) | ${ACCEPTANCE:-keine} |"
+            echo
+            echo "Release: $GITHUB_SERVER_URL/$REPO/releases/tag/$TAG"
+          } >> "$GITHUB_STEP_SUMMARY"
+          case "$STAGING" in
+            bestanden*) ;;
+            *) echo "::error::$TAG hat die Smoke-Tests und Umgebungsprüfungen auf staging nicht bestanden ('${STAGING:-keine}')"; exit 1 ;;
+          esac
+          case "$ACCEPTANCE" in
+            bestanden*) ;;
+            *) echo "::error::$TAG ist auf staging nicht abgenommen ('${ACCEPTANCE:-keine}'). Abgelehnte Releases kommen nie nach prod."; exit 1 ;;
+          esac
+
+  deploy:
+    name: Deploy ${{ inputs.tag }} → ${{ inputs.environment }}
+    needs: gates
+    runs-on: ubuntu-24.04
+    # Variablen und Secrets der jeweiligen Umgebung; prod wartet hier auf die Freigabe (G6)
+    environment:
+      name: ${{ inputs.environment }}
+      url: ${{ vars.FRONTEND_URL }}
+    # nie zwei Deployments in dieselbe Umgebung gleichzeitig; verschiedene Umgebungen dürfen parallel laufen
+    concurrency:
+      group: deploy-${{ inputs.environment }}
+      cancel-in-progress: false
+    permissions:
+      contents: write # Statuszeile im Release
     env:
       AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
       AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
@@ -54,42 +107,104 @@ jobs:
       REPO: ${{ github.repository }}
       GH_TOKEN: ${{ github.token }}
       TAG: ${{ inputs.tag }}
+      TARGET: ${{ inputs.environment }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
       - uses: actions/checkout@v4
-
-      - name: Check release exists
-        run: |
-          gh release view "$TAG" -R "$REPO" > /dev/null \
-            || { echo "::error::Release $TAG gibt es nicht"; exit 1; }
+        with:
+          # alle Tags, um mit der laufenden Version zu vergleichen
+          fetch-depth: 0
 
       - name: Check AWS credentials
         run: |
           aws sts get-caller-identity > /dev/null || {
             echo "::error::AWS-Credentials ungültig oder abgelaufen (Learner-Lab-Session beendet?)." \
-              "Lab starten, scripts/github-set-aws-credentials.sh ausführen und diesen Lauf mit 'Re-run failed jobs' wiederholen."
+              "Lab 198911 starten, scripts/github-set-aws-credentials.sh ausführen und 'Re-run failed jobs'."
             exit 1
           }
 
+      - name: Detect changes against the version running on ${{ inputs.environment }}
+        id: detect
+        run: scripts/detect-changes.sh "$TAG" | tee -a "$GITHUB_OUTPUT"
+
+      - name: "G7: prod keeps every fix it already has (no missing hotfix)"
+        if: inputs.environment == 'prod'
+        env:
+          ROLLBACK: ${{ inputs.rollback }}
+          RUNNING_BACKEND: ${{ steps.detect.outputs.running_backend }}
+          RUNNING_FRONTEND: ${{ steps.detect.outputs.running_frontend }}
+        run: |
+          for running in "$RUNNING_BACKEND" "$RUNNING_FRONTEND"; do
+            [ -n "$running" ] && git rev-parse -q --verify "refs/tags/v$running" > /dev/null || continue
+            if [ "$ROLLBACK" = true ]; then
+              git merge-base --is-ancestor "$TAG" "v$running" \
+                || { echo "::error::$TAG ist nicht älter als v$running auf prod. Rollback nur auf eine frühere Version."; exit 1; }
+            else
+              git merge-base --is-ancestor "v$running" "$TAG" \
+                || { echo "::error::v$running läuft auf prod, ist aber nicht in $TAG enthalten (fehlt ein Hotfix?). Für einen Rollback rollback=true wählen."; exit 1; }
+            fi
+          done
+          echo "prod: $TAG enthält alles, was auf prod läuft (bzw. ist ein Rollback auf eine Vorgängerversion)"
+
+      - name: Choose parts
+        id: parts
+        env:
+          PARTS: ${{ inputs.parts }}
+          DETECTED_BACKEND: ${{ steps.detect.outputs.backend }}
+          DETECTED_FRONTEND: ${{ steps.detect.outputs.frontend }}
+          RUNNING_BACKEND: ${{ steps.detect.outputs.running_backend }}
+          RUNNING_FRONTEND: ${{ steps.detect.outputs.running_frontend }}
+        run: |
+          case "$PARTS" in
+            auto) BACKEND=$DETECTED_BACKEND FRONTEND=$DETECTED_FRONTEND ;;
+            both) BACKEND=true FRONTEND=true ;;
+            backend) BACKEND=true FRONTEND=false ;;
+            frontend) BACKEND=false FRONTEND=true ;;
+          esac
+          # was nicht deployt wird, muss danach weiterhin die bisherige Version melden
+          if [ "$BACKEND" = true ]; then EXPECTED_BACKEND=${TAG#v}; else EXPECTED_BACKEND=$RUNNING_BACKEND; fi
+          if [ "$FRONTEND" = true ]; then EXPECTED_FRONTEND=${TAG#v}; else EXPECTED_FRONTEND=$RUNNING_FRONTEND; fi
+          {
+            echo "backend=$BACKEND"
+            echo "frontend=$FRONTEND"
+            echo "expected_backend=$EXPECTED_BACKEND"
+            echo "expected_frontend=$EXPECTED_FRONTEND"
+          } | tee -a "$GITHUB_OUTPUT"
+
       - name: Deploy backend
-        if: inputs.backend
+        if: steps.parts.outputs.backend == 'true'
         run: scripts/deploy-backend.sh "$TAG"
 
       - name: Deploy frontend
-        if: inputs.frontend
+        if: steps.parts.outputs.frontend == 'true'
         run: scripts/deploy-frontend.sh "$TAG"
 
-      - name: Summary
-        if: always()
-        env:
-          BACKEND: ${{ inputs.backend }}
-          FRONTEND: ${{ inputs.frontend }}
+      - name: Smoke tests
         run: |
-          {
-            echo "### Deployment $TAG"
-            echo "| | deployt | läuft jetzt |"
-            echo "|---|---|---|"
-            echo "| Backend | $BACKEND | $(curl -fsS --max-time 5 "$BACKEND_URL/version.txt" || echo '?') |"
-            echo "| Frontend | $FRONTEND | $(curl -fsS --max-time 5 "$FRONTEND_URL/version.json" | jq -r .version || echo '?') |"
-            echo
-            echo "Spielen: $FRONTEND_URL"
-          } >> "$GITHUB_STEP_SUMMARY"
+          scripts/smoke-test.sh "$TARGET" "${{ steps.parts.outputs.expected_backend }}" \
+            "${{ steps.parts.outputs.expected_frontend }}"
+
+      - name: Environment checks (450-2)
+        run: scripts/env-checks.sh "$TARGET" "env-checks-$TARGET.xml"
+
+      - name: Upload environment check report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: env-checks-${{ inputs.environment }}-${{ inputs.tag }}
+          path: env-checks-${{ inputs.environment }}.xml
+          if-no-files-found: ignore
+
+      - name: Record result in the release
+        if: always() && steps.detect.outcome == 'success'
+        env:
+          RESULT: ${{ job.status }}
+          ROLLBACK: ${{ inputs.rollback }}
+        run: |
+          if [ "$TARGET" = staging ]; then
+            if [ "$RESULT" = success ]; then STATE=bestanden; else STATE=fehlgeschlagen; fi
+            scripts/release-status.sh "$TAG" staging "$STATE – Smoke-Tests und Umgebungsprüfungen, $RUN_URL"
+          elif [ "$RESULT" = success ]; then
+            if [ "$ROLLBACK" = true ]; then WHAT="Rollback hierher"; else WHAT="deployt"; fi
+            scripts/release-status.sh "$TAG" prod "$WHAT $(date -u +%Y-%m-%d) – $RUN_URL"
+          fi

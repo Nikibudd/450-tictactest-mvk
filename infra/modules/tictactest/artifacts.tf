@@ -7,4 +7,6 @@ resource "awscc_s3_bucket" "artifacts" {
     block_public_policy     = true
     restrict_public_buckets = true
   }
+
+  tags = local.awscc_tags
 }

@@ -170,3 +170,28 @@ Ergebnis: 2 kritisch, 4 hoch, 5 mittel, 4 niedrig. Das Konzept war in diesem Zus
 | N1, N2 | erledigt | `dummyTest` und `assertTrue` entfernt, nur noch AssertJ. |
 | N3 | erledigt | `Stone` und Brett-Layout in §2. |
 | N4 | erledigt | Leeres Brett ist Teil eines parametrisierten Tests; Message-Vergleich begründet in §4.3. |
+
+## 10. Quality Gates und Promotion (Auftrag 450-1, Entwurf)
+
+> Entwurf für Auftrag 324-3, damit die Pipeline die Gates durchsetzen kann. Mit Auftrag 450-1 überarbeiten.
+
+Ablauf und Umgebungen: [environments.md](environments.md) (Teil 3 und 4), Pipeline: [deployment.md](deployment.md).
+Ein Gate gilt erst, wenn es erfüllt ist. Ein nicht erfülltes Gate hält den Release an, es gibt keine Ausnahme von Hand.
+
+| Gate | Übergang | Kriterium | Wer entscheidet | Umsetzung in der Pipeline |
+|---|---|---|---|---|
+| G1 | Branch → `develop` / `main` | Build, alle Tests grün, Branch Coverage ≥ 90 %, Line Coverage ≥ 90 % und nicht tiefer als auf `main`, Mutation Score ≥ 90 % | automatisch | **technisch**: `CI.yaml` (Jobs `ci`, `coverage-check`) bei jedem PR. Der Merge trotz rotem Check ist nur organisatorisch verboten (keine Branch Protection). |
+| G2 | `main` → Release | bewusste Entscheidung für einen Release; Tag auf `main` (`vX.Y.0`) oder auf `hotfix/*` (`vX.Y.Z`) | Entwickler/in, die den Tag setzt | **technisch**: `release.yaml`, Job `check` lehnt Tags auf anderen Branches ab; Job `ci` baut und testet den Tag erneut, erst dann entsteht der Release. |
+| G3 | Release → Umgebung | Das Jar startet und fragt nach dem ersten Zug (Rauchtest auf der Instanz, vor dem Umschalten) | automatisch | **technisch**: `scripts/remote/install-backend.sh`; schlägt er fehl, läuft die bisherige Version weiter. |
+| G4 | staging → Abnahme | Smoke-Tests (Frontend, Web-Konsole, Versionen, `config.js`) und Umgebungsprüfungen bestanden | automatisch | **technisch**: `deploy.yaml`, Schritte "Smoke tests" und "Environment checks"; das Ergebnis steht als Zeile `staging:` im Release. Ohne "bestanden" bricht der Job `gates` jede Promotion nach prod ab. |
+| G5 | Abnahme auf staging | Testprotokoll der Abnahme (Auftrag 450-2): mindestens eine Partie gespielt (Gewinn/Remis, ungültige Eingabe), geänderte Funktion geprüft, Banner "STAGING" sichtbar | Abnehmende Person (nicht die Person, die den Release erstellt hat, wenn möglich) | **organisatorisch**: die Abnahme selbst. **Technisch**: das Ergebnis mit `scripts/acceptance.sh <tag> bestanden\|abgelehnt <Link>`; `deploy.yaml`, Job `gates`, verlangt `Abnahme: bestanden`. Ein abgelehnter Release kommt so auch von Hand nicht nach prod. |
+| G6 | Freigabe für prod | G4 und G5 erfüllt, Testprotokoll gelesen (Link im Release und in der Zusammenfassung des Jobs `gates`) | Required Reviewer des Environments `prod` (Nikibudd) | **technisch**: Schutzregel des GitHub-Environments `prod` (Required Reviewers, nur `main` und Tags `v*`), eingerichtet mit `scripts/github-set-infra-vars.sh prod`. |
+| G7 | vor dem Deployment nach prod | Der Release enthält alles, was auf prod läuft (kein vergessener Hotfix): Tag auf prod ist Vorfahre des neuen Tags. Bei einem Rollback umgekehrt. | automatisch | **technisch**: `deploy.yaml`, Schritt "G7". |
+| G8 | nach dem Deployment nach prod | Smoke-Tests und Umgebungsprüfungen gegen prod bestanden | automatisch, Entscheid über Rollback: Betrieb (Team) | **technisch**: dieselben Schritte wie G4, Workflow rot bei Fehler. Rollback **organisatorisch** nach den Regeln unten. |
+
+**Rollback** (Ablauf in [deployment.md](deployment.md)): wenn G8 fehlschlägt oder nach der Promotion ein Fehler gemeldet wird, der mit dem
+Release kam, und die Version davor weiterlaufen darf. Ziel ist die letzte Version, die auf prod lief und `Abnahme: bestanden` hat.
+`deploy.yaml` mit `rollback: true` prüft G4–G7 auch dafür (G7 in umgekehrter Richtung) und braucht ebenfalls die Freigabe.
+
+**Hotfix**: Ein Regressionstest, der den gemeldeten Fehler zeigt und vor dem Fix fehlschlägt, ist Pflicht (G1 auf dem
+Hotfix-Branch). Danach gelten G2–G8 wie bei jedem Release.

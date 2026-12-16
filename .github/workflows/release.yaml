@@ -1,36 +1,46 @@
-# Ein Tag v* auf main (z. B. v1.2.0) erzeugt einen GitHub-Release mit dem Jar und dem Frontend-Archiv
-# und deployt die Teile, die sich seit dem vorherigen Release geändert haben. Ein Push auf main deployt nichts.
+# Ein Tag v* erzeugt einen GitHub-Release mit dem Jar und dem Frontend-Archiv und deployt ihn automatisch nach staging.
+# Release-Tags liegen auf main (vX.Y.0) oder, für einen Hotfix, auf einem Branch hotfix/X.Y.Z (vX.Y.Z).
+# Ein Push auf main deployt nichts. Nach prod kommt ein Release nur über deploy.yaml mit Gates und Freigabe.
 on:
   push:
     tags:
       - 'v*'
 
 jobs:
-  changes:
+  check:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
     outputs:
-      previous: ${{ steps.detect.outputs.previous }}
-      backend: ${{ steps.detect.outputs.backend }}
-      frontend: ${{ steps.detect.outputs.frontend }}
+      previous: ${{ steps.meta.outputs.previous }}
+      latest: ${{ steps.meta.outputs.latest }}
     steps:
       - uses: actions/checkout@v4
         with:
-          # ganze History und alle Tags, um mit dem vorherigen Release-Tag zu vergleichen
+          # ganze History, alle Tags und alle Branches
           fetch-depth: 0
 
-      - name: Tag must be on main
+      - name: Tag must be on main or on a hotfix branch
         run: |
-          git merge-base --is-ancestor "$GITHUB_SHA" origin/main \
-            || { echo "::error::Release-Tags nur auf Commits von main setzen"; exit 1; }
+          BRANCHES=$(git branch -r --contains "$GITHUB_SHA" --format '%(refname:short)')
+          echo "Commit $GITHUB_SHA liegt auf: $(tr '\n' ' ' <<< "$BRANCHES")"
+          grep -qE '^origin/(main|hotfix/.+)$' <<< "$BRANCHES" \
+            || { echo "::error::Release-Tags nur auf Commits von main oder hotfix/*"; exit 1; }
 
-      - name: Detect changes since previous release
-        id: detect
-        run: scripts/detect-changes.sh "$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
+      - name: Previous release and "Latest"
+        id: meta
+        run: |
+          # Vorgänger für den Changelog: der höchste Release-Tag, der in diesem Tag enthalten ist. Bei einem Hotfix
+          # v1.8.1 ist das v1.8.0, nicht der zuletzt erstellte Release (z. B. v1.9.0 auf staging).
+          PREVIOUS=$(git tag -l 'v*' --merged "$GITHUB_REF_NAME" | grep -vxF "$GITHUB_REF_NAME" | sort -V | tail -1)
+          # "Latest" nur für die höchste Version: ein Hotfix auf eine ältere Version soll v1.9.0 nicht verdrängen
+          HIGHEST=$(git tag -l 'v*' | sort -V | tail -1)
+          if [ "$HIGHEST" = "$GITHUB_REF_NAME" ]; then LATEST=true; else LATEST=false; fi
+          echo "previous=$PREVIOUS" | tee -a "$GITHUB_OUTPUT"
+          echo "latest=$LATEST" | tee -a "$GITHUB_OUTPUT"
 
   ci:
-    needs: changes
+    needs: check
     uses: ./.github/workflows/build-test-coverage.yaml
     with:
       version: ${{ github.ref_name }}
@@ -39,7 +49,7 @@ jobs:
       packages: read
 
   release:
-    needs: [changes, ci]
+    needs: [check, ci]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -57,13 +67,14 @@ jobs:
           VERSION=${GITHUB_REF_NAME#v}
           echo "{\"version\": \"$VERSION\"}" > frontend/version.json
           (cd frontend && zip -r "../dist/tictactest-frontend-$VERSION.zip" .)
+          # Prüfsummen, um zu zeigen, dass staging und prod dieselben Dateien bekommen
+          (cd dist && sha256sum * > SHA256SUMS)
 
       - name: Create GitHub release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PREVIOUS: ${{ needs.changes.outputs.previous }}
-          BACKEND: ${{ needs.changes.outputs.backend }}
-          FRONTEND: ${{ needs.changes.outputs.frontend }}
+          PREVIOUS: ${{ needs.check.outputs.previous }}
+          LATEST: ${{ needs.check.outputs.latest }}
         run: |
           VERSION=${GITHUB_REF_NAME#v}
 
@@ -73,24 +84,28 @@ jobs:
             exit 0
           fi
 
-          if [ -n "$PREVIOUS" ]; then SINCE="Seit $PREVIOUS"; else SINCE="Erster Release"; fi
-          state() { if [ "$1" = true ]; then echo geändert; else echo unverändert; fi; }
+          START=()
+          if [ -n "$PREVIOUS" ]; then START=(--notes-start-tag "$PREVIOUS"); fi
+          # Statuszeilen für die Gates (scripts/release-status.sh); die Abnahme trägt scripts/acceptance.sh ein
+          NOTES=$(printf '%s\n\n%s\n\n%s' \
+            "**Abnahme:** offen" \
+            "**staging:** noch nicht geprüft" \
+            "Änderungen seit ${PREVIOUS:-dem Anfang}. Lokal starten: \`scripts/run-local.sh $GITHUB_REF_NAME\`")
 
           gh release create "$GITHUB_REF_NAME" dist/* \
             -R "$GITHUB_REPOSITORY" \
             --verify-tag \
             --title "TicTacTest $VERSION" \
-            --generate-notes \
-            --notes "$SINCE: Backend $(state "$BACKEND"), Frontend $(state "$FRONTEND"). Lokal starten: \`scripts/run-local.sh $GITHUB_REF_NAME\`"
+            --latest="$LATEST" \
+            --generate-notes "${START[@]}" \
+            --notes "$NOTES"
 
-  deploy:
-    needs: [changes, release]
-    if: needs.changes.outputs.backend == 'true' || needs.changes.outputs.frontend == 'true'
+  staging:
+    needs: release
     uses: ./.github/workflows/deploy.yaml
     with:
+      environment: staging
       tag: ${{ github.ref_name }}
-      backend: ${{ needs.changes.outputs.backend == 'true' }}
-      frontend: ${{ needs.changes.outputs.frontend == 'true' }}
     secrets: inherit
     permissions:
-      contents: read
+      contents: write

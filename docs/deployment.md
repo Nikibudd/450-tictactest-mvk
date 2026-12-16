@@ -1,7 +1,11 @@
 # Deployment
 
-TicTacTest läuft als Web-App in AWS (Learner Lab, `us-east-1`). Die Infrastruktur beschreibt OpenTofu in `infra/`.
-Welche Version läuft, bestimmt allein das Deployment.
+TicTacTest läuft als Web-App in AWS (Learner Lab 198911, `us-east-1`), seit Auftrag 324-2 in zwei Umgebungen,
+**staging** und **prod**, mit derselben Infrastruktur (siehe [environments.md](environments.md)). Die Infrastruktur
+beschreibt OpenTofu in `infra/`. Welche Version läuft, bestimmt allein das Deployment.
+
+Abläufe seit 324-3: [Pipeline mit staging und prod](#pipeline-mit-staging-und-prod), [Hotfix im Notfall](#hotfix-im-notfall-schritt-für-schritt),
+[Rollback](#rollback-auf-prod).
 
 ```
 Browser ──► Frontend: S3 Static Website (öffentlicher Bucket)
@@ -15,9 +19,12 @@ Browser ──► Frontend: S3 Static Website (öffentlicher Bucket)
 
 ## Infrastruktur (`infra/`)
 
-| Datei | Inhalt |
+Seit 324-2 liegen die Ressourcen im Modul `infra/modules/tictactest/`, pro Umgebung ruft es ein Root-Modul auf:
+`infra/envs/staging/` und `infra/envs/prod/` (je eigener State; Provider, Variablen und Outputs aus `infra/envs/common/`).
+
+| Datei im Modul | Inhalt |
 |-------|--------|
-| `versions.tf` | Provider `aws` und `awscc`, Profil `learnerlab` |
+| `versions.tf` | benötigte Provider `aws` und `awscc`, Namen und Tags pro Umgebung |
 | `variables.tf` | Region, Instanztyp, AMI-Name, Paketversionen, ttyd-Version und Prüfsumme, SSH-Zugang |
 | `instance.tf` | Instanz, Elastic IP, Security Group, Key Pair, Instance Profile (data) |
 | `user-data.sh.tftpl` | Einrichtung beim ersten Start: Java 25, nginx, ttyd, Dienst |
@@ -115,21 +122,22 @@ Der State (`terraform.tfstate`) bleibt lokal und wird nicht committed.
 Einmalig: Infrastruktur erstellen (Learner Lab gestartet, Credentials im Profil `learnerlab`).
 
 ```
-cd infra
-cp terraform.tfvars.example terraform.tfvars    # eigene IP für SSH eintragen
+cd infra/envs/staging                           # bzw. infra/envs/prod
+cp terraform.tfvars.example terraform.tfvars    # nur staging: eigene IP für SSH eintragen
 tofu init
 tofu plan
 tofu apply
-cd ..
+cd ../../..
+scripts/github-set-infra-vars.sh staging        # Variablen ins GitHub-Environment
 ```
 
-Für jedes Deployment:
+Für jedes Deployment von Hand (normalerweise macht das die Pipeline):
 
 ```
-source scripts/env-from-tofu.sh           # REPO, INSTANCE_ID, Buckets, URLs aus den OpenTofu-Outputs
+source scripts/env-from-tofu.sh staging   # REPO, INSTANCE_ID, Buckets, URLs aus den Outputs; ohne Umgebung bricht es ab
 scripts/deploy-backend.sh v1.0.0
 scripts/deploy-frontend.sh v1.0.0
-tofu -chdir=infra plan                    # "No changes": Ein Deployment ändert die Infrastruktur nicht
+tofu -chdir=infra/envs/staging plan       # "No changes": Ein Deployment ändert die Infrastruktur nicht
 ```
 
 `scripts/deploy-backend.sh <tag>`:
@@ -218,6 +226,8 @@ Konto die gleichen, ausser der Kontonummer.
 
 ## Automatisches Deployment
 
+> Stand Web-App-Auftrag 3 mit nur einer Umgebung. Seit 324-3 gilt [Pipeline mit staging und prod](#pipeline-mit-staging-und-prod).
+
 ```
 Tag v1.2.0 ─► release.yaml
                ├─ changes    Tag auf main? Vergleich mit dem vorherigen Tag v* → backend=true|false, frontend=true|false
@@ -248,9 +258,10 @@ Actions → deploy → Run workflow (Tag, Backend ja/nein, Frontend ja/nein) ─
 
 | Wert | Art | Herkunft | Gültigkeit | Ablage |
 |------|-----|----------|------------|--------|
-| `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN` | **Secret** | Learner Lab, "AWS Details" | bis zum Ende der Lab-Session (max. 4 h) | Environment-Secret `production` |
+| `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN` | **Secret** | Learner Lab, "AWS Details" | bis zum Ende der Lab-Session (max. 4 h) | Environment-Secret in `staging` **und** `prod` (gleiche Werte) |
 | `GITHUB_TOKEN` | Secret | automatisch von GitHub pro Lauf | nur während des Laufs | nichts zu tun, nur `contents: read` |
-| `AWS_REGION`, `INSTANCE_ID`, `ARTIFACT_BUCKET`, `FRONTEND_BUCKET`, `BACKEND_URL`, `FRONTEND_URL` | **Variable** | OpenTofu-Outputs | bis zum nächsten `tofu destroy` | Environment-Variable `production` |
+| `AWS_REGION`, `INSTANCE_ID`, `ARTIFACT_BUCKET`, `FRONTEND_BUCKET`, `BACKEND_URL`, `FRONTEND_URL` | **Variable** | OpenTofu-Outputs der Umgebung | bis zum nächsten `tofu destroy` dieser Umgebung | Environment-Variable in `staging` und in `prod`, gleiche Namen, verschiedene Werte |
+| State, `terraform.tfvars` (eigene IP), privater SSH-Schlüssel | gehört **nicht** nach GitHub | lokal | | Die Pipeline braucht sie nicht: kein `tofu` in der Pipeline, Deployment über SSM |
 
 Kein SSH-Schlüssel: Das Deployment läuft über SSM, die Instanz holt das Jar selbst über ihr Instance Profile.
 
@@ -259,14 +270,21 @@ werden in Logs als `***` maskiert. Variables sind Klartext und in Logs sichtbar.
 AWS-Konto zugreifen kann, ist ein Secret. Adressen und Namen, die nur zusammen mit den Credentials nützen und
 ohnehin in den Outputs stehen, sind Variables. So bleiben sie lesbar und man sieht im Log, wohin deployt wurde.
 
-**Environment statt Repository**: Secrets und Variables liegen im GitHub-Environment `production`.
-Es lässt nur `main` und Tags `v*` zu. Ein Workflow auf einem Feature-Branch kann die Credentials nicht verwenden.
+**Environment statt Repository**: Secrets und Variables liegen in den GitHub-Environments `staging` und `prod`.
+Beide lassen nur `main` und Tags `v*` zu. Ein Workflow auf einem Feature- oder Hotfix-Branch kann die Credentials nicht
+verwenden.
+
+**Credentials doppelt statt als Repository-Secret**: Im Learner Lab liegen beide Umgebungen im selben Konto, die
+Credentials sind also gleich. Als Repository-Secret stünden sie aber jedem Workflow auf jedem Branch zur Verfügung, auch
+einem Feature-Branch, den noch niemand geprüft hat. Als Environment-Secret gilt die Branch-Regel der Environments. Den
+Preis (zweimal setzen) zahlt `scripts/github-set-aws-credentials.sh`. In einem echten Setup hätten die Umgebungen eigene
+Konten und damit ohnehin verschiedene Credentials (bzw. eigene OIDC-Rollen).
 
 ### Einrichten und erneuern
 
 ```
-scripts/github-set-infra-vars.sh        # nach tofu apply: Environment anlegen, Variablen aus den Outputs setzen
-scripts/github-set-aws-credentials.sh   # nach jedem "Start Lab": Credentials aus dem Profil learnerlab übertragen
+scripts/github-set-infra-vars.sh <staging|prod>  # nach tofu apply: Environment, Schutzregeln, Variablen aus den Outputs
+scripts/github-set-aws-credentials.sh            # nach jedem "Start Lab": Credentials in beide Environments
 ```
 
 Die Credentials gehen über stdin an `gh secret set`, sie stehen weder in der Kommandozeile noch in der History.
@@ -293,7 +311,8 @@ Nur wer im Learner Lab eingeloggt ist, bekommt neue.
 ### Wer kann die Secrets sehen oder benutzen?
 
 - **Sehen**: niemand, auch nicht die Repo-Besitzerin. Man kann sie nur überschreiben oder löschen.
-- **Benutzen**: Workflows, die im Environment `production` laufen, also nur auf `main` oder einem Tag `v*`.
+- **Benutzen**: Jobs, die im Environment `staging` oder `prod` laufen, also nur auf `main` oder einem Tag `v*`;
+  für `prod` erst nach der Freigabe.
   Wer auf `main` pushen oder Tags setzen darf, kann einen Workflow schreiben, der sie benutzt.
 - **Logs**: GitHub maskiert Secret-Werte. Abgeleitete Werte (z. B. Base64 eines Secrets) erkennt es nicht.
   Deshalb geben die Skripte nie Credentials aus, und `set -x` kommt in den Deploy-Skripten nicht vor.
@@ -321,6 +340,8 @@ Es gibt nichts, was ablaufen, rotiert oder gestohlen werden müsste. Im Learner 
 weder Identity Provider noch IAM-Rollen anlegen dürfen.
 
 ## Änderungen zwischen Releases erkennen
+
+> Stand Web-App-Auftrag 3 mit nur einer Umgebung. Seit 324-3 gilt [Pipeline mit staging und prod](#pipeline-mit-staging-und-prod).
 
 `scripts/detect-changes.sh <tag>` (Job `changes` in `release.yaml`):
 
@@ -367,6 +388,8 @@ fertig ist (Blue-Green mit Draining). Oder man deployt nur zu Zeiten ohne Spiele
    stellt `tofu apply` sie wieder her.
 
 ## Gezielt eine Version deployen
+
+> Stand Web-App-Auftrag 3 mit nur einer Umgebung. Seit 324-3 gilt [Pipeline mit staging und prod](#pipeline-mit-staging-und-prod).
 
 Actions → **deploy** → Run workflow → Tag eingeben (z. B. `v1.3.0`), Backend und Frontend an- oder abwählen.
 Oder: `gh workflow run deploy.yaml -f tag=v1.3.0`.
@@ -459,3 +482,116 @@ Knopf "promote" ─► prod     GitHub Environment "production" mit Required Rev
   *in dieser Umgebung* läuft. Diesen fragt man direkt ab (`/version.txt`, `version.json`) statt aus der Git-History
   abzuleiten: deployed-Version der Umgebung → Tag → `git diff`. Oder einfacher: Promotion deployt immer beide Teile,
   das ist bei wenigen kleinen Artefakten billiger als jeder Fehler beim Erkennen.
+
+## Pipeline mit staging und prod
+
+Seit Auftrag 324-3. Regeln: Jeder Release landet automatisch auf staging. Nach prod kommt nur, was die Gates aus dem
+Testkonzept ([TEST_CONCEPT.md](TEST_CONCEPT.md), Abschnitt 10) bestanden hat, mit denselben Artefakten. Ein Push auf `main`
+deployt nichts. Pro Umgebung wird nur deployt, was sich gegenüber der **dort laufenden** Version geändert hat.
+
+```
+Tag vX.Y.Z ─► release.yaml
+               ├─ check     Tag auf main oder hotfix/*? Vorgänger für den Changelog, "Latest" nur für die höchste Version
+               ├─ ci        Build mit der Version aus dem Tag, Tests, Mutation, Coverage                         (G2)
+               ├─ release   GitHub-Release: Jar, Frontend-Archiv, SHA256SUMS, Statuszeilen "Abnahme: offen", "staging: …"
+               └─ staging ─► deploy.yaml (environment: staging)
+                               gates: Release vorhanden?                                                         (G3)
+                               deploy: Vergleich mit der Version auf staging → nur geänderte Teile
+                                       Rauchtest auf der Instanz → Smoke-Tests → Umgebungsprüfungen (Report als Artefakt)
+                                       Ergebnis als Zeile "staging: bestanden|fehlgeschlagen – <Lauf>" im Release   (G4)
+
+Abnahme auf staging (450-2) ─► scripts/acceptance.sh vX.Y.Z bestanden|abgelehnt <Link Testprotokoll>              (G5)
+
+Actions → deploy → Run workflow (environment: prod, tag: vX.Y.Z) ─► deploy.yaml (environment: prod)
+                               gates: staging bestanden? Abnahme bestanden?  sonst Abbruch, auch von Hand        (G4, G5)
+                               ⏸ Freigabe durch Required Reviewer im Environment prod                             (G6)
+                               deploy: Tag auf prod ist Vorfahre des neuen Tags? (kein vergessener Hotfix)         (G7)
+                                       Vergleich mit der Version auf prod → nur geänderte Teile, dieselben Artefakte
+                                       Smoke-Tests und Umgebungsprüfungen gegen prod, Zeile "prod: deployt …"       (G8)
+```
+
+| Regel | Umsetzung |
+|---|---|
+| Push auf `main` deployt nichts | `main.yaml` kennt kein Deployment, `release.yaml` startet nur bei Tags `v*` |
+| Jeder Release landet auf staging | Job `staging` in `release.yaml` ruft `deploy.yaml` mit `environment: staging` |
+| prod nur nach Gates und Freigabe | Job `gates` (G4, G5), Schutzregel des Environments `prod` (G6), Schritt G7 im Deploy-Job |
+| dieselben Artefakte | `deploy-backend.sh` und `deploy-frontend.sh` laden die Dateien des GitHub-Releases, gebaut wird nur in `release.yaml` |
+| Konfiguration pro Umgebung | Variablen und Secrets nur aus dem jeweiligen Environment; im Workflow steht keine Adresse |
+| Änderungserkennung pro Umgebung | `scripts/detect-changes.sh` fragt `/version.txt` und `version.json` der Zielumgebung ab und vergleicht je Teil mit diesem Tag |
+| keine parallelen Deployments in dieselbe Umgebung | `concurrency: deploy-<umgebung>`; staging und prod dürfen gleichzeitig |
+| Testprotokoll für die freigebende Person | Zeile `Abnahme: bestanden – <Link>` im Release; die Zusammenfassung des Jobs `gates` zeigt sie neben dem Freigabe-Knopf |
+| abgelehnter Release erreicht prod nicht, auch nicht von Hand | Job `gates` verlangt `Abnahme: bestanden`, auch bei `workflow_dispatch` |
+
+Manuelles Deployment einer bestimmten Version: Actions → **deploy** → Run workflow, Umgebung (staging ist vorausgewählt),
+Tag, Teile (`auto` = nur Geändertes, oder `both`, `backend`, `frontend`), bei prod für einen Rollback `rollback` ankreuzen.
+Für prod gelten dabei dieselben Gates und dieselbe Freigabe.
+
+### Freigabe Stunden oder Tage später: abgelaufene Credentials
+
+Die Freigabe für prod kann lange nach dem Deployment auf staging kommen. Die Learner-Lab-Credentials gelten aber höchstens
+vier Stunden. Unser Umgang:
+
+1. **Gates brauchen keine AWS-Credentials.** Der Job `gates` liest nur den Release (GitHub-Token). Er läuft sofort, der
+   Deploy-Job wartet danach auf die Freigabe. Ein wartender Job hält keine Credentials fest: Die Secrets werden erst
+   gelesen, wenn der Job nach der Freigabe startet.
+2. **Vor der Freigabe Credentials erneuern**: Lab 198911 starten, `scripts/github-set-aws-credentials.sh`. Erst dann
+   freigeben. Das steht als Hinweis in der Freigabe-Checkliste unten.
+3. **Vergessen?** Dann scheitert der erste Schritt "Check AWS credentials" mit einer klaren Meldung, bevor etwas deployt
+   wird. prod bleibt unverändert. Credentials erneuern, dann "Re-run failed jobs". Der Re-Run liest die neuen Secrets und
+   verlangt die Freigabe erneut.
+4. Die Artefakte veralten nicht: Der Release liegt auf GitHub, nichts wird neu gebaut.
+
+**Freigabe-Checkliste** (Required Reviewer): Release-Seite öffnen, Zeilen `staging: bestanden` und `Abnahme: bestanden`
+prüfen, Testprotokoll lesen, Lab läuft und Credentials sind frisch, dann "Approve and deploy".
+
+## Hotfix im Notfall: Schritt für Schritt
+
+Ein Fehler auf prod muss sofort behoben werden, auf staging läuft ein anderer Release in der Abnahme, `main` hat
+unfertige Commits. Grundlage: Szenario C in [environments.md](environments.md).
+
+0. **Rollback prüfen**: Kam der Fehler mit dem letzten Release, und darf die Version davor laufen? Dann zuerst
+   [Rollback](#rollback-auf-prod), der Fix kommt danach regulär. Sonst weiter.
+1. **Welche Version läuft auf prod?**
+   ```
+   source scripts/env-from-tofu.sh prod && curl -s "$BACKEND_URL/version.txt"; curl -s "$FRONTEND_URL/version.json"
+   ```
+   Beispiel: `1.8.0`. Der Hotfix wird `v1.8.1`.
+2. **Branch vom Tag auf prod**, nicht von `main`:
+   ```
+   git fetch --tags && git switch -c hotfix/1.8.1 v1.8.0
+   ```
+3. **Regressionstest zuerst**: Test schreiben, der den Fehler zeigt, und prüfen, dass er **fehlschlägt**
+   (`./gradlew test`). Dann der Fix, bis der Test grün ist. Nur der Fix, nichts anderes.
+4. **Pushen**: `git push -u origin hotfix/1.8.1`. Die CI läuft auf dem Branch (G1). Grün abwarten.
+5. **Taggen auf dem Hotfix-Branch**: `git tag v1.8.1 && git push origin v1.8.1`. `release.yaml` akzeptiert Tags auf
+   `hotfix/*`, baut, erstellt den Release (nicht als "Latest", wenn es schon eine höhere Version gibt) und deployt ihn
+   **automatisch nach staging**. Die Abnahme des Releases dort ist damit unterbrochen.
+6. **Auf staging prüfen**: Fehler nachstellen, er darf nicht mehr auftreten; eine Partie spielen. Ergebnis eintragen:
+   `scripts/acceptance.sh v1.8.1 bestanden "<Link Testprotokoll>"`.
+7. **Lab-Credentials erneuern** (falls älter als ein paar Stunden): `scripts/github-set-aws-credentials.sh`.
+8. **Promotion**: Actions → deploy → Run workflow, `environment: prod`, `tag: v1.8.1`. Gates prüfen, freigeben.
+   G7 lässt den Hotfix durch, weil `v1.8.0` sein Vorfahre ist. Die Änderungserkennung vergleicht mit `v1.8.0` auf prod,
+   prod bekommt also nur den Fix.
+9. **Fix zurück nach `main`**: PR `hotfix/1.8.1` → `develop`, dann `develop` → `main`. **Mergen**, nicht squashen oder
+   cherry-picken, damit `v1.8.1` Vorfahre von `main` wird. Vergisst man das, lehnt G7 die nächste Promotion ab
+   ("v1.8.1 läuft auf prod, ist aber nicht in … enthalten").
+10. **staging zurück**: den Release, der vorher dort in der Abnahme war, neu deployen (Actions → deploy, `environment:
+    staging`) oder gleich den nächsten Release von `main` taggen, der den Fix enthält. Ein Release ohne den Fix (z. B.
+    v1.9.0) kommt wegen G7 nicht mehr nach prod; dafür gibt es `v1.9.1` (Branch `hotfix/1.9.1` ab `v1.9.0`,
+    `hotfix/1.8.1` hineinmergen) oder den nächsten Release von `main`.
+11. Hotfix-Branch löschen, sobald er gemergt ist.
+
+## Rollback auf prod
+
+Wann: Der Fehler kam mit dem letzten Release, die Version davor darf weiterlaufen, die Daten sind verträglich
+(environments.md, Szenario D). Wohin: auf die letzte Version, die auf prod lief und abgenommen ist (Zeile `prod:` und
+`Abnahme: bestanden` im Release, Verlauf unter Deployments → prod), nicht einfach auf "Latest".
+
+1. Actions → deploy → Run workflow: `environment: prod`, `tag: <vorherige Version>`, `parts: auto`, **`rollback` ankreuzen**.
+2. Gates: Die Zielversion muss auf staging bestanden haben und abgenommen sein. G7 prüft umgekehrt, dass sie älter ist als
+   die laufende Version.
+3. Freigeben. Die Änderungserkennung vergleicht mit der laufenden Version, zurückgesetzt wird nur, was sich unterscheidet.
+   Das Jar liegt meist noch auf der Instanz (die letzten drei Releases), das Frontend kommt aus dem Release.
+4. Smoke-Tests und Umgebungsprüfungen gegen prod. Der Release bekommt die Zeile `prod: Rollback hierher …`.
+5. Danach: Fehler auf staging nachstellen und korrigieren; der nächste Release vergleicht automatisch mit der Version,
+   die jetzt auf prod läuft.
