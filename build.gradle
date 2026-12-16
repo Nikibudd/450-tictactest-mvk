@@ -18,8 +18,6 @@ dependencies {
 }
 
 repositories {
-	// Spiegel von Maven Central zuerst: repo.maven.apache.org antwortet in CI immer wieder mit 429 Too Many Requests
-	maven { url = 'https://maven-central.storage-download.googleapis.com/maven2/' }
 	mavenCentral()
 }
 
