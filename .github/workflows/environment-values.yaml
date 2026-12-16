@@ -1,0 +1,32 @@
+# Zeigt, dass ein Job mit environment: staging andere Werte bekommt als mit environment: prod (Auftrag 324-2).
+# Gibt nur Variablen aus, nie Secrets; von den Secrets wird nur geprüft, ob sie gesetzt sind.
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        type: choice
+        options: [staging, prod]
+        required: true
+
+jobs:
+  show:
+    runs-on: ubuntu-24.04
+    environment: ${{ inputs.environment }}
+    permissions: {}
+    steps:
+      - name: Variables of ${{ inputs.environment }}
+        env:
+          HAS_SESSION_TOKEN: ${{ secrets.AWS_SESSION_TOKEN != '' }}
+        run: |
+          {
+            echo "### Environment ${{ inputs.environment }}"
+            echo "| Variable | Wert |"
+            echo "|---|---|"
+            echo "| AWS_REGION | ${{ vars.AWS_REGION }} |"
+            echo "| INSTANCE_ID | ${{ vars.INSTANCE_ID }} |"
+            echo "| ARTIFACT_BUCKET | ${{ vars.ARTIFACT_BUCKET }} |"
+            echo "| FRONTEND_BUCKET | ${{ vars.FRONTEND_BUCKET }} |"
+            echo "| BACKEND_URL | ${{ vars.BACKEND_URL }} |"
+            echo "| FRONTEND_URL | ${{ vars.FRONTEND_URL }} |"
+            echo "| Secret AWS_SESSION_TOKEN gesetzt? | $HAS_SESSION_TOKEN |"
+          } | tee -a "$GITHUB_STEP_SUMMARY"

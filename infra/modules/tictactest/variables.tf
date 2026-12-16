@@ -1,13 +1,21 @@
-variable "aws_profile" {
-  description = "AWS-CLI-Profil mit den Learner-Lab-Credentials (~/.aws/credentials)"
+variable "environment" {
+  description = "Name der Umgebung (staging, prod). Fliesst in Namen, Tags und config.js ein."
   type        = string
-  default     = "learnerlab"
+
+  validation {
+    condition     = contains(["staging", "prod"], var.environment)
+    error_message = "environment muss staging oder prod sein."
+  }
+}
+
+variable "aws_profile" {
+  description = "AWS-CLI-Profil, nur für das Leeren der Buckets bei tofu destroy (local-exec)"
+  type        = string
 }
 
 variable "region" {
-  description = "AWS-Region; das Learner Lab erlaubt nur us-east-1 und us-west-2"
+  description = "AWS-Region, nur für das Leeren der Buckets bei tofu destroy (local-exec)"
   type        = string
-  default     = "us-east-1"
 }
 
 variable "instance_type" {
@@ -16,6 +24,8 @@ variable "instance_type" {
   default     = "t2.micro"
 }
 
+# Die Laufzeitumgebung ist für alle Umgebungen gleich (Produktionsnähe). Die Root-Module überschreiben diese
+# Werte nicht.
 variable "ami_name" {
   description = "Exakter Name des Amazon-Linux-2023-Images. Fixiert zusammen mit dem Paket-Repository die installierten Versionen."
   type        = string
@@ -46,13 +56,26 @@ variable "ttyd_sha256" {
   default     = "8a217c968aba172e0dbf3f34447218dc015bc4d5e59bf51db2f2cd12b7be4f55"
 }
 
+variable "ssh_allowed_cidr" {
+  description = "IP-Bereich für SSH auf Port 22, z. B. die eigene IP als x.x.x.x/32. null: kein SSH, kein Key Pair."
+  type        = string
+  default     = null
+}
+
 variable "public_key_path" {
-  description = "Pfad zum öffentlichen SSH-Schlüssel (liegt ausserhalb des Repos)"
+  description = "Pfad zum öffentlichen SSH-Schlüssel (nur mit ssh_allowed_cidr)"
   type        = string
   default     = "~/.ssh/tictactest_ec2.pub"
 }
 
-variable "ssh_allowed_cidr" {
-  description = "IP-Bereich, der per SSH auf Port 22 zugreifen darf, z. B. die eigene IP als x.x.x.x/32"
+variable "key_pair_name" {
+  description = "Name des Key Pairs. Standard: tictactest-<umgebung>. Ein anderer Name ersetzt die Instanz."
   type        = string
+  default     = null
+}
+
+variable "termination_protection" {
+  description = "EC2-Löschschutz (disable_api_termination). tofu destroy schlägt fehl, solange er an ist."
+  type        = bool
+  default     = false
 }

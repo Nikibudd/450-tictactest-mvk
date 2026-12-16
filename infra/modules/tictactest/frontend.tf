@@ -14,6 +14,8 @@ resource "awscc_s3_bucket" "frontend" {
   website_configuration = {
     index_document = "index.html"
   }
+
+  tags = local.awscc_tags
 }
 
 resource "aws_s3_bucket_policy" "frontend_public_read" {
@@ -30,7 +32,7 @@ resource "aws_s3_bucket_policy" "frontend_public_read" {
   })
 }
 
-# Nur die Infrastruktur kennt die Adresse der Instanz (Hostname der Elastic IP, nicht die IP: manche Netze blockieren reine IPs). Das Frontend-Deployment lässt diese Datei aus.
+# Nur die Infrastruktur kennt die Adresse der Instanz und den Namen der Umgebung (Hostname der Elastic IP, nicht die IP: manche Netze blockieren reine IPs). Das Frontend-Deployment lässt diese Datei aus.
 resource "aws_s3_object" "frontend_config" {
   bucket        = awscc_s3_bucket.frontend.bucket_name
   key           = "config.js"
@@ -38,6 +40,7 @@ resource "aws_s3_object" "frontend_config" {
   cache_control = "no-cache"
   content = templatefile("${path.module}/frontend-config.js.tftpl", {
     backend_url = "http://${aws_eip.tictactest.public_dns}"
+    environment = var.environment
   })
 }
 

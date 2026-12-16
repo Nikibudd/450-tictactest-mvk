@@ -13,14 +13,16 @@ data "aws_iam_instance_profile" "lab" {
   name = "LabInstanceProfile"
 }
 
+# Nur in Umgebungen mit SSH-Zugang (staging). prod hat kein Key Pair und keinen offenen Port 22.
 resource "aws_key_pair" "tictactest" {
-  key_name   = "tictactest"
+  count      = local.ssh_enabled ? 1 : 0
+  key_name   = coalesce(var.key_pair_name, local.name)
   public_key = file(pathexpand(var.public_key_path))
 }
 
 resource "aws_security_group" "tictactest" {
-  name        = "tictactest-web"
-  description = "TicTacTest: Web-Konsole fuer alle, SSH nur fuer Admins"
+  name        = "${local.name}-web"
+  description = local.ssh_enabled ? "TicTacTest ${var.environment}: Web-Konsole fuer alle, SSH nur fuer Admins" : "TicTacTest ${var.environment}: Web-Konsole fuer alle, kein SSH"
 
   ingress {
     description = "HTTP: nginx vor der Web-Konsole und /version.txt"
@@ -30,12 +32,15 @@ resource "aws_security_group" "tictactest" {
     cidr_blocks = ["0.0.0.0/0"]
   }
 
-  ingress {
-    description = "SSH fuer Fehlersuche, nur von der eigenen IP"
-    from_port   = 22
-    to_port     = 22
-    protocol    = "tcp"
-    cidr_blocks = [var.ssh_allowed_cidr]
+  dynamic "ingress" {
+    for_each = local.ssh_enabled ? [var.ssh_allowed_cidr] : []
+    content {
+      description = "SSH fuer Fehlersuche, nur von der eigenen IP"
+      from_port   = 22
+      to_port     = 22
+      protocol    = "tcp"
+      cidr_blocks = [ingress.value]
+    }
   }
 
   egress {
@@ -45,15 +50,26 @@ resource "aws_security_group" "tictactest" {
     protocol    = "-1"
     cidr_blocks = ["0.0.0.0/0"]
   }
+
+  # Name und Beschreibung lassen sich nicht ändern, eine neue Gruppe ersetzt die alte. Zuerst die neue anlegen und
+  # der Instanz zuweisen, sonst lässt sich die alte nicht löschen, solange die Instanz sie verwendet.
+  lifecycle {
+    create_before_destroy = true
+  }
+
+  tags = {
+    Name = local.name
+  }
 }
 
 resource "aws_instance" "tictactest" {
   ami                         = data.aws_ami.amazon_linux.id
   instance_type               = var.instance_type
-  key_name                    = aws_key_pair.tictactest.key_name
+  key_name                    = local.ssh_enabled ? aws_key_pair.tictactest[0].key_name : null
   vpc_security_group_ids      = [aws_security_group.tictactest.id]
   iam_instance_profile        = data.aws_iam_instance_profile.lab.name
   associate_public_ip_address = true
+  disable_api_termination     = var.termination_protection
 
   # Laufzeitumgebung und Dienst; welche Version läuft, bestimmt erst das Deployment
   user_data = templatefile("${path.module}/user-data.sh.tftpl", {
@@ -61,8 +77,8 @@ resource "aws_instance" "tictactest" {
     nginx_version    = var.nginx_version
     ttyd_version     = var.ttyd_version
     ttyd_sha256      = var.ttyd_sha256
-    service_unit     = file("${path.module}/../deploy/tictactest.service")
-    nginx_conf       = file("${path.module}/../deploy/tictactest.nginx.conf")
+    service_unit     = file("${path.module}/../../../deploy/tictactest.service")
+    nginx_conf       = file("${path.module}/../../../deploy/tictactest.nginx.conf")
   })
   # user_data läuft nur beim ersten Start; eine geänderte Einrichtung braucht deshalb eine neue Instanz
   user_data_replace_on_change = true
@@ -72,7 +88,7 @@ resource "aws_instance" "tictactest" {
   }
 
   tags = {
-    Name = "tictactest"
+    Name = local.name
   }
 }
 
@@ -82,6 +98,6 @@ resource "aws_eip" "tictactest" {
   domain   = "vpc"
 
   tags = {
-    Name = "tictactest"
+    Name = local.name
   }
 }

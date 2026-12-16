@@ -1,5 +1,15 @@
-// Die Adresse der Web-Konsole kommt aus config.js, nicht aus dem Code.
+// Adresse der Web-Konsole und Name der Umgebung kommen aus config.js (pro Umgebung von OpenTofu), nicht aus dem Code.
 const backendUrl = window.TICTACTEST_CONFIG.backendUrl.replace(/\/$/, "");
+const environment = window.TICTACTEST_CONFIG.environment || "unbekannt";
+
+// Ausserhalb von prod ein unübersehbarer Hinweis, damit niemand auf prod testet und glaubt, auf staging zu sein
+document.getElementById("environment").textContent = environment;
+if (environment !== "prod") {
+  const banner = document.getElementById("environment-banner");
+  banner.textContent = environment.toUpperCase() + ": Testumgebung, nicht für Spielerinnen und Spieler";
+  banner.hidden = false;
+  document.title = "TicTacTest (" + environment + ")";
+}
 
 const terminal = document.getElementById("terminal");
 terminal.src = backendUrl + "/";

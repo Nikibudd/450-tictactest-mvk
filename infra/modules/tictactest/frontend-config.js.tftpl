@@ -1,0 +1,6 @@
+// Von OpenTofu geschrieben (infra/modules/tictactest/frontend.tf). Nicht von Hand ändern, das Frontend-Deployment überschreibt sie nicht.
+window.TICTACTEST_CONFIG = {
+  backendUrl: "${backend_url}",
+  // staging, prod; das Frontend zeigt ausserhalb von prod einen Hinweis
+  environment: "${environment}",
+};

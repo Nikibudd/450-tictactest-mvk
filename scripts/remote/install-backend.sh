@@ -8,6 +8,9 @@ BUCKET=$2
 BASE=/opt/tictactest
 DIR="$BASE/releases/$VERSION"
 
+# direkt nach tofu apply ist der SSM-Agent oft schon online, die Einrichtung (Java, nginx, ttyd) aber noch nicht fertig
+cloud-init status --wait > /dev/null || true
+
 mkdir -p "$DIR"
 aws s3 cp "s3://$BUCKET/releases/$VERSION/tictactest.jar" "$DIR/tictactest.jar" --only-show-errors
 echo "$VERSION" > "$DIR/version.txt"
