@@ -1,3 +1,5 @@
+# Gemeinsam für alle Umgebungen, per Symlink in infra/envs/<umgebung>/ eingebunden.
+# Was eine Umgebung ausmacht, steht in deren main.tf (local.environment und der Aufruf des Moduls).
 terraform {
   required_version = ">= 1.6.0"
 
@@ -6,7 +8,6 @@ terraform {
       source  = "hashicorp/aws"
       version = "~> 6.0"
     }
-    # nur für S3-Buckets, siehe frontend.tf
     awscc = {
       source  = "hashicorp/awscc"
       version = "~> 1.0"
@@ -18,6 +19,14 @@ terraform {
 provider "aws" {
   region  = var.region
   profile = var.aws_profile
+
+  # an jeder Ressource des aws-Providers: welche Umgebung, welches Projekt
+  default_tags {
+    tags = {
+      Project     = "tictactest"
+      Environment = local.environment
+    }
+  }
 }
 
 provider "awscc" {

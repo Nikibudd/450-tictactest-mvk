@@ -34,5 +34,10 @@ output "artifact_bucket" {
 }
 
 output "ssh_command" {
-  value = "ssh -i ~/.ssh/tictactest_ec2 ec2-user@${aws_eip.tictactest.public_dns}"
+  description = "nur in Umgebungen mit SSH-Zugang"
+  value       = local.ssh_enabled ? "ssh -i ~/.ssh/tictactest_ec2 ec2-user@${aws_eip.tictactest.public_dns}" : null
+}
+
+output "environment" {
+  value = var.environment
 }

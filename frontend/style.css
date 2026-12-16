@@ -85,6 +85,17 @@ footer {
   color: var(--muted);
 }
 
+.environment-banner {
+  max-width: 1000px;
+  margin: 0 auto 16px;
+  padding: 8px 12px;
+  border-radius: 6px;
+  background: #c2410c;
+  color: #fff;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
 @media (max-width: 760px) {
   main { grid-template-columns: 1fr; }
 }
