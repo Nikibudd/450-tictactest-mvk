@@ -20,7 +20,7 @@ public class TicTacToeMain {
 
 	public static void main(String[] args) {
 		System.out.println("TicTacTest: you play X against the PerfectPlayer, a draw is the best you can get.");
-		System.out.println("Type the number of a free field (1-9) and press Enter.");
+		System.out.println("Type the number of a free field (0-8) and press Enter.");
 		play(new HumanPlayer(), new PerfectPlayer());
 	}
 
