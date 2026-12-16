@@ -21,7 +21,8 @@ class TicTacToeConsoleTest implements WithAssertions {
 		TicTacToeMain.main(NO_ARGS);
 
 		assertThat(out.capturedLines())
-				.startsWith("TicTacTest: you play X against the PerfectPlayer, a draw is the best you can get.")
+				.startsWith("TicTacTest: you play X against the PerfectPlayer, a draw is the best you can get.",
+						"Type the number of a free field (1-9) and press Enter.")
 				.endsWith("it's a draw!")
 				.filteredOn(line -> line.startsWith("where to"))
 				.hasSize(5);
